@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omahekwall"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/omahekwall"
+MODE_FILE="$CONFIG_DIR/mode"
+UNIT_NAME="omahekwall.service"
+UNIT_SOURCE="$ROOT/packaging/$UNIT_NAME"
+
+usage() {
+  cat <<'EOF'
+OmaHekWall — animated tool-icon wallpaper for Omarchy
+
+Usage:
+  omahekwall mode <hacker|coder|both>   Choose icon set (live update)
+  omahekwall start                      Start the wallpaper service
+  omahekwall stop                       Stop the wallpaper service
+  omahekwall restart                    Restart the wallpaper service
+  omahekwall status                     Show service + current settings
+  omahekwall install                    Install & enable the user service
+  omahekwall uninstall                  Disable & remove the user service
+  omahekwall run                        Run Quickshell in the foreground
+
+Aliases: hacker/h/hack, coder/c/dev, both/b/all/hacker+coder
+EOF
+}
+
+ensure_config() {
+  mkdir -p "$CONFIG_DIR" "$CACHE_DIR"
+  if [[ ! -s "$MODE_FILE" ]]; then
+    printf 'both\n' > "$MODE_FILE"
+  fi
+}
+
+normalize_mode() {
+  local value="${1,,}"
+  case "$value" in
+    hacker|h|hack) echo "hacker" ;;
+    coder|c|dev) echo "coder" ;;
+    both|b|all|hacker+coder|hacker-coder|hackercoder) echo "both" ;;
+    *) return 1 ;;
+  esac
+}
+
+service_installed() {
+  [[ -e "$HOME/.config/systemd/user/$UNIT_NAME" ]]
+}
+
+cmd_mode() {
+  if [[ $# -lt 1 ]]; then
+    echo "Current mode: $(cat "$MODE_FILE" 2>/dev/null || echo both)"
+    echo "Use: omahekwall mode <hacker|coder|both>"
+    return 0
+  fi
+  local mode
+  mode="$(normalize_mode "$1" || true)"
+  if [[ -z "$mode" ]]; then
+    echo "Unknown mode: $1 (use hacker, coder, or both)" >&2
+    exit 1
+  fi
+  ensure_config
+  printf '%s\n' "$mode" > "$MODE_FILE"
+  echo "OmaHekWall mode: $mode"
+  if service_installed && systemctl --user is-active --quiet "$UNIT_NAME"; then
+    echo "Applied live to the running wallpaper."
+  fi
+}
+
+cmd_install() {
+  ensure_config
+  if ! service_installed; then
+    systemctl --user link "$UNIT_SOURCE"
+  fi
+  systemctl --user daemon-reload
+  systemctl --user enable --now "$UNIT_NAME"
+  echo "OmaHekWall installed and running."
+  systemctl --user --no-pager --lines=0 status "$UNIT_NAME" || true
+}
+
+cmd_uninstall() {
+  systemctl --user disable --now "$UNIT_NAME" 2>/dev/null || true
+  if service_installed; then
+    systemctl --user unlink "$UNIT_NAME" 2>/dev/null || rm -f "$HOME/.config/systemd/user/$UNIT_NAME"
+  fi
+  systemctl --user daemon-reload
+  echo "OmaHekWall service removed."
+}
+
+cmd_status() {
+  echo "Mode: $(cat "$MODE_FILE" 2>/dev/null || echo both)"
+  echo "Theme: $(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null || echo unknown)"
+  if service_installed; then
+    systemctl --user --no-pager --lines=0 status "$UNIT_NAME" || true
+  else
+    echo "Service: not installed (run: omahekwall install)"
+  fi
+}
+
+case "${1:-help}" in
+  mode) shift; cmd_mode "$@" ;;
+  install) ensure_config; cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  start)
+    if ! service_installed; then
+      echo "Service not installed. Run: omahekwall install" >&2
+      exit 1
+    fi
+    systemctl --user start "$UNIT_NAME"
+    echo "OmaHekWall started."
+    ;;
+  stop)
+    if service_installed; then systemctl --user stop "$UNIT_NAME"; fi
+    echo "OmaHekWall stopped."
+    ;;
+  restart)
+    if ! service_installed; then
+      echo "Service not installed. Run: omahekwall install" >&2
+      exit 1
+    fi
+    systemctl --user restart "$UNIT_NAME"
+    echo "OmaHekWall restarted."
+    ;;
+  status) cmd_status ;;
+  run)
+    ensure_config
+    export OMAHEKWALL_ROOT="$ROOT"
+    export OMAHEKWALL_STATE_DIR="$CACHE_DIR"
+    # Wait for the Omarchy shell's own background layer so our layer maps on
+    # top of it at login; otherwise the stock background could cover us.
+    if command -v hyprctl >/dev/null 2>&1; then
+      for _ in $(seq 1 60); do
+        if hyprctl layers -j 2>/dev/null | grep -q '"namespace": "omarchy-background"'; then
+          break
+        fi
+        sleep 0.25
+      done
+    fi
+    exec qs -p "$ROOT/qml"
+    ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac

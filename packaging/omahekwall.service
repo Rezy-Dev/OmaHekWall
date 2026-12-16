@@ -1,0 +1,13 @@
+[Unit]
+Description=OmaHekWall — animated tool-icon wallpaper for Omarchy
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/Projects/OmaHekWall/bin/omahekwall run
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
